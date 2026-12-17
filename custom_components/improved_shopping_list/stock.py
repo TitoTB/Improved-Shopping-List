@@ -126,11 +126,43 @@ class StockManager:
         self.activity = None
         self._stop_catalog = None
         self.recurrence_coordinated = False
+        self._products_index = None
         catalog.recurrence_peer = lambda product: self.recurrence_stamp(self.item_for(product))
 
+    def _product_index(self):
+        """Index stored products once per published catalog state, without copying them."""
+        cached = getattr(self, "_products_index", None)
+        if cached is not None and cached[0] == self.catalog.generation:
+            return cached[1], cached[2]
+        by_id, by_name = {}, {}
+        for product in self.catalog.read_products():
+            by_id.setdefault(product["id"], product)
+            by_name.setdefault(normalized_name(product["name"]), product)
+        self._products_index = (self.catalog.generation, by_id, by_name)
+        return by_id, by_name
+
+    @staticmethod
+    def _match_product(item, by_id, by_name):
+        return by_id.get(item.get("catalog_product_id")) or by_name.get(normalized_name(item["name"]))
+
     def item_for(self, product):
-        return next((item for item in self.snapshot["items"] if item["catalog_product_id"] == product.get("id")
-            or normalized_name(item["name"]) == normalized_name(product["name"])), None)
+        """Return the stock entry linked to a catalog product, materialized for reading."""
+        by_id, by_name = self._product_index()
+        wanted_id, wanted_name = product.get("id"), normalized_name(product["name"])
+        match = None
+        for item in self._items.values():
+            linked = self._match_product(item, by_id, by_name)
+            name = linked["name"] if linked else item["name"]
+            product_id = linked["id"] if linked else ""
+            if product_id != wanted_id and normalized_name(name) != wanted_name:
+                continue
+            order = normalized_name(name)
+            if match is None or order < match[0]:
+                match = (order, item, name, product_id)
+        if match is None:
+            return None
+        _, item, name, product_id = match
+        return {**materialized_stock(item), "name": name, "catalog_product_id": product_id}
 
     @staticmethod
     def recurrence_stamp(item):
@@ -177,15 +209,15 @@ class StockManager:
         self.receipts.update(deepcopy(receipts))
 
     def _product(self, item):
-        products = self.catalog.products
-        return next((product for product in products if product["id"] == item.get("catalog_product_id")), None) or next(
-            (product for product in products if normalized_name(product["name"]) == normalized_name(item["name"])), None)
+        """Return the stored catalog entry linked to a stock item, for read-only use."""
+        by_id, by_name = self._product_index()
+        return self._match_product(item, by_id, by_name)
 
     @property
     def receipt_stores(self):
         """Expose confirmed receipt associations without prices or private receipt data."""
         associations = {}
-        products = {product["id"] for product in self.catalog.products}
+        products = {product["id"] for product in self.catalog.read_products()}
 
         def associate(store, product_id):
             if store in STORES and product_id in products:
@@ -202,10 +234,11 @@ class StockManager:
 
     @property
     def snapshot(self):
+        by_id, by_name = self._product_index()
         items = []
         now=time.time()
         for item in self._items.values():
-            product = self._product(item)
+            product = self._match_product(item, by_id, by_name)
             items.append({**materialized_stock(item,now), "name":product["name"] if product else item["name"],
                 "catalog_product_id":product["id"] if product else ""})
         return {"items":sorted(items, key=lambda item: normalized_name(item["name"])), "receipt_stores":self.receipt_stores}
@@ -242,7 +275,7 @@ class StockManager:
             raise CatalogError("Introduce un nombre de producto válido de hasta 255 caracteres.")
         name = name.strip()
         async with self._lock:
-            product = next((product for product in self.catalog.products if normalized_name(product["name"]) == normalized_name(name)), None)
+            product = next((product for product in self.catalog.read_products() if normalized_name(product["name"]) == normalized_name(name)), None)
             return await self._change(name, product, 1, source=source)
 
     async def async_change_product(self, product, delta, *, reader="", guard=None):
@@ -343,7 +376,7 @@ class StockManager:
         """Keep one perishable timer, retaining quantities, units and refill preferences."""
         async with self._lock:
             current = self.item_for(product)
-            latest = next((entry for entry in self.catalog.products if entry["id"] == product["id"]),None)
+            latest = self.catalog.read_product(product["id"])
             if latest is None or latest["revision"] != product["revision"] or self.recurrence_stamp(current) > stamp:
                 return  # A newer edit will be reconciled on the next notification.
             recurrence = product.get("recurrence", {"enabled":False,"days":7})

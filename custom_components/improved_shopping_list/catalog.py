@@ -203,6 +203,7 @@ class Catalog:
         self._source_options = {}
         self._source_visibility = {}
         self._dismissed_suggestions: set[str] = set()
+        self._generation = 0
         self._lock = Lock()
         self._listeners: set = set()
         self.recurrence_peer = lambda _product: 0
@@ -276,11 +277,30 @@ class Catalog:
                                               "recommendation_categories": self._recommendation_categories, "recipes": self._recipes, "source_options":self._source_options,
                                               "reader_action_defaults_version": 1})
             self._categories = categories
+            self._generation += 1
+
+    @property
+    def generation(self) -> int:
+        """Identify the published catalog state so readers can cache lookups."""
+        return self._generation
 
     @property
     def products(self) -> list[dict[str, Any]]:
         """Return a snapshot so callers cannot mutate stored products."""
         return deepcopy(sorted(self._products.values(), key=lambda item: item["name"].casefold()))
+
+    def read_products(self) -> tuple[dict[str, Any], ...]:
+        """Return stored products in name order without copying the catalog.
+
+        Read-only accessor for hot paths. Stored entries are never mutated in
+        place, so callers must treat them as immutable; use ``products`` when a
+        mutable snapshot is needed.
+        """
+        return tuple(sorted(self._products.values(), key=lambda item: item["name"].casefold()))
+
+    def read_product(self, product_id: str) -> dict[str, Any] | None:
+        """Return one stored product for read-only use, or None if it is missing."""
+        return self._products.get(product_id)
 
     def find_by_code(self, kind: str, code: str) -> dict | None:
         key = code_key(kind, code)
@@ -336,6 +356,7 @@ class Catalog:
         self._products = products
         self._categories = categories
         self._dismissed_suggestions = dismissed
+        self._generation += 1
 
     @callback
     def _notify(self) -> None:

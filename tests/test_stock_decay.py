@@ -15,7 +15,7 @@ class StockDecayTests(unittest.IsolatedAsyncioTestCase):
         self.patch=patch.object(module,"time",SimpleNamespace(time=lambda:self.clock));self.patch.start();self.addCleanup(self.patch.stop)
         self.item={**DEFAULT_CONFIG,"id":"pavo","name":"Pavo","catalog_product_id":"","quantity":250,"unit":"g","refill_quantity":250,"mode":"perishable","configured":True,"days":7,"expires_at":self.clock+7*DAY,"revision":1,"quantity_at":self.clock,"reorder_enabled":True,"reorder_percent":20}
         self.stock=StockManager.__new__(StockManager)
-        self.stock._items={"pavo":deepcopy(self.item)};self.stock.catalog=SimpleNamespace(products=[])
+        self.stock._items={"pavo":deepcopy(self.item)};self.stock.catalog=SimpleNamespace(products=[],read_products=lambda:(),generation=0)
         self.stock.receipts={"history":{},"aliases":{},"purchases":{},"coverage":{}}
         self.stock._lock=asyncio.Lock();self.stock.activity=None;self.stock.recurrence_coordinated=False
         self.stock._store=SimpleNamespace(async_save=AsyncMock())

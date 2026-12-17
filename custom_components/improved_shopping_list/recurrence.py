@@ -97,7 +97,7 @@ class RecurrenceManager:
             if self.stock is not None:
                 await self._sync_stock()
                 return  # Pantry expiration is the single scheduler for linked recurrence.
-            products = {product["id"]: product for product in self.catalog.products
+            products = {product["id"]: product for product in self.catalog.read_products()
                         if product.get("recurrence", {}).get("enabled")}
             self._retry_after = {key: value for key, value in self._retry_after.items() if key in products}
             updated = {key: value for key, value in self._schedules.items() if key in products}
@@ -154,10 +154,12 @@ class RecurrenceManager:
             product=await self.catalog.async_save_product(data)
             await self.stock.async_save_replenishment(product,payload)
             await self._sync_stock()
-            return next(p for p in self.catalog.products if p["id"]==product["id"])
+            return deepcopy(self.catalog.read_product(product["id"]))
 
     async def _sync_stock(self):
-        for product in self.catalog.products:
+        # Stored products are copy-on-write; reading them without copying the
+        # catalog keeps this periodic sweep independent of catalog size.
+        for product in self.catalog.read_products():
             item = self.stock.item_for(product)
             recurrence = product.get("recurrence", {"enabled":False,"days":7})
             anchor = product.get("recurrence_started_at")
@@ -181,7 +183,7 @@ class RecurrenceManager:
             await self.stock.async_sync_recurrence(product,product_stamp,due)
 
     def _validate(self, product, target):
-        current = next((item for item in self.catalog.products if item["id"] == product["id"]), None)
+        current = self.catalog.read_product(product["id"])
         settings = self.settings.snapshot
         if (not self._active or not current or current["name"] != product["name"]
             or current.get("recurrence") != product.get("recurrence")

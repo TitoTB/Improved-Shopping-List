@@ -105,3 +105,24 @@ async def test_receipt_store_associations_restore_confirmed_history_without_pric
     assert restored.snapshot['receipt_stores']==stock.snapshot['receipt_stores']
     await catalog.async_delete_product(product['id'],product['revision'])
     assert restored.snapshot['receipt_stores']=={}
+
+
+async def test_stock_reads_resolve_links_without_copying_the_catalog(hass, monkeypatch):
+    from custom_components.improved_shopping_list import catalog as catalog_module
+    catalog=Catalog(hass);await catalog.async_load()
+    product=await catalog.async_save_product({"name":"Arroz"})
+    orphan=await catalog.async_save_product({"name":"Pan integral"})
+    stock=StockManager(hass,catalog);await stock.async_load()
+    item=await stock.async_add("arroz")
+    unmatched=await stock.async_add("PAN INTEGRAL")
+    copies=[]
+    real_deepcopy=catalog_module.deepcopy
+    monkeypatch.setattr(catalog_module,"deepcopy",
+        lambda value,*args,**kwargs: copies.append(value) or real_deepcopy(value,*args,**kwargs))
+    snapshot=stock.snapshot
+    entries={entry["id"]:entry for entry in snapshot["items"]}
+    assert stock.item_for(product)==entries[item["id"]]
+    assert stock.item_for({"id":"missing","name":"pan integral"})==entries[unmatched["id"]]
+    assert stock.item_for(orphan)["catalog_product_id"]==orphan["id"]
+    assert stock.item_for({"id":"missing","name":"Nada"}) is None
+    assert copies==[]

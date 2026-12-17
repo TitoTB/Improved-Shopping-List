@@ -191,3 +191,25 @@ async def test_start_processes_overdue_without_panel_and_stop_cleans_up(env, has
     env.manager._queue()
     await hass.async_block_till_done()
     assert len(env.calls) == 1
+
+
+async def test_idle_stock_sweep_does_not_copy_the_catalog(env, hass, monkeypatch):
+    from custom_components.improved_shopping_list.stock import StockManager
+
+    for index in range(20):
+        await env.catalog.async_save_product({"name": f"Producto {index}"})
+    product = env.catalog.products[1]
+    stock = StockManager(hass, env.catalog)
+    await stock.async_load()
+    await stock.async_add("producto 1")
+    synced = RecurrenceManager(hass, env.catalog, env.settings, env.activity, asyncio.Lock(), stock)
+    await synced.async_load()
+    synced._active = True
+    copies = []
+    real_deepcopy = catalog_module.deepcopy
+    monkeypatch.setattr(catalog_module, "deepcopy",
+                        lambda value, *args, **kwargs: copies.append(value) or real_deepcopy(value, *args, **kwargs))
+    await synced.async_check()
+    await synced.async_stop()
+    assert copies == []
+    assert stock.item_for(product)["catalog_product_id"] == product["id"]
